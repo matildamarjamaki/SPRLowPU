@@ -5,7 +5,7 @@ from FWCore.ParameterSet.VarParsing import VarParsing
 options = VarParsing("analysis")
 options.inputFiles = ["file:./step3.root"]
 options.outputFile = "sprLowPUSingleParticleGun.root"
-options.maxEvents = -1
+options.maxEvents = -1  # default, overridden by command line
 options.parseArguments()
 
 process = cms.Process("SPRLOWPUMC")

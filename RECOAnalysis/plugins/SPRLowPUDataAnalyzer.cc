@@ -1,6 +1,12 @@
+#include "Calibration/IsolatedParticles/interface/eECALMatrix.h"
+#include "Calibration/IsolatedParticles/interface/eHCALMatrix.h"
+#include "Calibration/IsolatedParticles/interface/MatrixECALDetIds.h"
+#include "Calibration/IsolatedParticles/interface/MatrixHCALDetIds.h"
 #include "CommonTools/UtilAlgos/interface/TFileService.h"
 #include "CondFormats/DataRecord/interface/PFCalibrationRcd.h"
 #include "CondFormats/PhysicsToolsObjects/interface/PerformancePayloadFromTFormula.h"
+#include "DataFormats/EcalRecHit/interface/EcalRecHitCollections.h"
+#include "DataFormats/HcalRecHit/interface/HcalRecHitCollections.h"
 #include "DataFormats/Math/interface/deltaR.h"
 #include "DataFormats/MuonReco/interface/Muon.h"
 #include "DataFormats/MuonReco/interface/MuonFwd.h"
@@ -24,6 +30,12 @@
 #include "FWCore/ParameterSet/interface/ParameterSet.h"
 #include "FWCore/ParameterSet/interface/ParameterSetDescription.h"
 #include "FWCore/ServiceRegistry/interface/Service.h"
+#include "Geometry/CaloGeometry/interface/CaloGeometry.h"
+#include "Geometry/Records/interface/CaloGeometryRecord.h"
+#include "Geometry/CaloTopology/interface/CaloTopology.h"
+#include "Geometry/Records/interface/CaloTopologyRecord.h"
+#include "MagneticField/Engine/interface/MagneticField.h"
+#include "MagneticField/Records/interface/IdealMagneticFieldRecord.h"
 #include "FWCore/Utilities/interface/InputTag.h"
 #include "FWCore/Utilities/interface/ESInputTag.h"
 #include "RecoParticleFlow/PFClusterTools/interface/PFEnergyCalibration.h"
@@ -77,12 +89,25 @@ private:
   MuonMatchResult matchMuon(reco::TrackRef const& trackRef,
                             reco::MuonCollection const& muons,
                             reco::Vertex const* leadingVertex) const;
+  void fillV0ResponseDiagnostics(
+      reco::TrackRef const& trackRef,
+      reco::Track const& track,
+      reco::PFBlockCollection const& pfBlocks,
+      reco::PFCandidate const* matchedPFCandidate,
+      std::set<int> const& species,
+      CaloGeometry const& caloGeometry,
+      MagneticField const& magField,
+      EcalRecHitCollection const& ecalRecHitsEB,
+      EcalRecHitCollection const& ecalRecHitsEE,
+      HBHERecHitCollection const& hbheRecHits);
+
   void fillPFLinkingDiagnostics(reco::TrackRef const& trackRef,
                                 reco::Track const& track,
                                 reco::PFBlockCollection const& pfBlocks,
                                 unsigned int numberOfGoodVertices,
                                 MuonMatchResult const& muonMatch,
-                                reco::PFCandidate const* matchedPFCandidate);
+                                reco::PFCandidate const* matchedPFCandidate,
+                                                    std::set<int> const& v0Species);
 
   edm::EDGetTokenT<reco::VertexCompositeCandidateCollection> lambdaToken_;
   edm::EDGetTokenT<reco::VertexCompositeCandidateCollection> kshortToken_;
@@ -92,6 +117,11 @@ private:
   edm::EDGetTokenT<reco::PFCandidateCollection> pfCandidatesToken_;
   edm::EDGetTokenT<reco::MuonCollection> muonsToken_;
   edm::ESGetToken<PerformancePayload, PFCalibrationRcd> pfCalibrationToken_;
+  edm::ESGetToken<CaloGeometry, CaloGeometryRecord> caloGeometryToken_;
+  edm::ESGetToken<MagneticField, IdealMagneticFieldRecord> magFieldToken_;
+  edm::EDGetTokenT<EcalRecHitCollection> ecalRecHitsEBToken_;
+  edm::EDGetTokenT<EcalRecHitCollection> ecalRecHitsEEToken_;
+  edm::EDGetTokenT<HBHERecHitCollection> hbheRecHitsToken_;
 
   PFEnergyCalibration pfEnergyCalibration_;
 
@@ -138,6 +168,27 @@ private:
   TH2D* v0PFVsLinkedResponseNoCluster_;
   TProfile* v0SpeciesResponseVsP_[4];
   TProfile* v0SpeciesPositiveResponseVsP_[4];
+  TProfile* v0InclusiveRawResponseVsP_[4];
+  TProfile* v0InclusivePFHCResponseVsP_[4];
+  TProfile* v0InclusivePFResponseVsP_[4];
+  TProfile* v0CommonRawResponseVsP_[4];
+  TProfile* v0CommonPFHCResponseVsP_[4];
+  TProfile* v0CommonPFResponseVsP_[4];
+  TProfile* v0CommonRechitResponseVsP_[4];
+  TProfile* v0CommonKshortPionChargeRechitResponseVsP_[2];
+  TProfile* v0CommonKshortPionChargeBarrelRechitResponseVsP_[2];
+  TProfile* v0CommonKshortPionChargeResponseVsP_[2][3];
+  TH1D* v0CommonKshortPionChargeEta_[2];
+
+  TH1D* v0KshortPionPFMatchMultiplicity_[2];
+  TH1D* v0KshortPionPFBlockMatchMultiplicity_[2];
+
+  TProfile* v0KshortPionPFMatchEfficiencyVsP_[2];
+  TProfile* v0KshortPionPFBlockMatchEfficiencyVsP_[2];
+  TProfile* v0KshortPionHCALLinkEfficiencyVsP_[2];
+  TProfile* v0KshortPionHCALLinkGivenPFVsP_[2];
+  TProfile* v0CommonKshortPionChargeEtaRegionResponseVsP_[2][2][3];
+
   TH1D* eventCount_;
   TH1D* eventCutflow_;
   TH1D* trackCutflow_;
@@ -343,6 +394,11 @@ SPRLowPUDataAnalyzer::SPRLowPUDataAnalyzer(edm::ParameterSet const& config)
           config.getParameter<edm::InputTag>("pfCandidates"))),
       muonsToken_(consumes<reco::MuonCollection>(config.getParameter<edm::InputTag>("muons"))),
       pfCalibrationToken_(esConsumes<edm::Transition::BeginRun>(edm::ESInputTag("", ""))),
+      caloGeometryToken_(esConsumes()),
+      magFieldToken_(esConsumes()),
+      ecalRecHitsEBToken_(consumes<EcalRecHitCollection>(edm::InputTag("ecalRecHit", "EcalRecHitsEB"))),
+      ecalRecHitsEEToken_(consumes<EcalRecHitCollection>(edm::InputTag("ecalRecHit", "EcalRecHitsEE"))),
+      hbheRecHitsToken_(consumes<HBHERecHitCollection>(edm::InputTag("hbhereco", ""))),
       doV0Tagging_(config.getParameter<bool>("doV0Tagging")),
       requirePrimaryVertex_(config.getParameter<bool>("requirePrimaryVertex")),
       minVertexNdof_(config.getParameter<double>("minVertexNdof")),
@@ -469,6 +525,210 @@ SPRLowPUDataAnalyzer::SPRLowPUDataAnalyzer(edm::ParameterSet const& config)
         ";track p [GeV];mean PF (ECAL+HCAL)/p",
         static_cast<int>(v0PBins.size()) - 1,
         v0PBins.data());
+  }
+
+  const char* v0RawNames[] = {
+      "v0InclusiveLambdaProtonRawResponseVsP",
+      "v0InclusiveAntiLambdaAntiprotonRawResponseVsP",
+      "v0InclusiveLambdaPionRawResponseVsP",
+      "v0InclusiveKshortPionRawResponseVsP"};
+
+  const char* v0PFHCNames[] = {
+      "v0InclusiveLambdaProtonPFHCResponseVsP",
+      "v0InclusiveAntiLambdaAntiprotonPFHCResponseVsP",
+      "v0InclusiveLambdaPionPFHCResponseVsP",
+      "v0InclusiveKshortPionPFHCResponseVsP"};
+
+  const char* v0PFNames[] = {
+      "v0InclusiveLambdaProtonPFResponseVsP",
+      "v0InclusiveAntiLambdaAntiprotonPFResponseVsP",
+      "v0InclusiveLambdaPionPFResponseVsP",
+      "v0InclusiveKshortPionPFResponseVsP"};
+
+  const char* pionCharges[] = {"Plus", "Minus"};
+  const char* responseNames[] = {"Raw", "PFHC", "PF"};
+
+  for (int charge = 0; charge < 2; ++charge) {
+    for (int response = 0; response < 3; ++response) {
+      std::string const name =
+          std::string("v0CommonKshortPion") +
+          pionCharges[charge] +
+          responseNames[response] +
+          "ResponseVsP";
+
+      v0CommonKshortPionChargeResponseVsP_[charge][response] =
+          fileService->make<TProfile>(
+              name.c_str(),
+              ";track p [GeV];mean ECAL+HCAL E/p",
+              static_cast<int>(v0PBins.size()) - 1,
+              v0PBins.data());
+    }
+  }
+
+
+  // Charge-separated Kshort daughter matching diagnostics.
+  // Denominator: V0 daughters passing passesV0TrackQuality.
+  for (int charge = 0; charge < 2; ++charge) {
+    std::string const prefix =
+        std::string("v0KshortPion") + pionCharges[charge];
+
+    v0KshortPionPFMatchMultiplicity_[charge] =
+        fileService->make<TH1D>(
+            (prefix + "PFMatchMultiplicity").c_str(),
+            ";PF candidate matches;Tracks",
+            3, -0.5, 2.5);
+
+    v0KshortPionPFBlockMatchMultiplicity_[charge] =
+        fileService->make<TH1D>(
+            (prefix + "PFBlockMatchMultiplicity").c_str(),
+            ";PFBlock matches;Tracks",
+            3, -0.5, 2.5);
+
+    v0KshortPionPFMatchEfficiencyVsP_[charge] =
+        fileService->make<TProfile>(
+            (prefix + "PFMatchEfficiencyVsP").c_str(),
+            ";track p [GeV];unique charged-hadron PF match",
+            static_cast<int>(v0PBins.size()) - 1,
+            v0PBins.data());
+
+    v0KshortPionPFBlockMatchEfficiencyVsP_[charge] =
+        fileService->make<TProfile>(
+            (prefix + "PFBlockMatchEfficiencyVsP").c_str(),
+            ";track p [GeV];unique PFBlock match",
+            static_cast<int>(v0PBins.size()) - 1,
+            v0PBins.data());
+
+    v0KshortPionHCALLinkEfficiencyVsP_[charge] =
+        fileService->make<TProfile>(
+            (prefix + "HCALLinkEfficiencyVsP").c_str(),
+            ";track p [GeV];linked HCAL cluster",
+            static_cast<int>(v0PBins.size()) - 1,
+            v0PBins.data());
+
+    v0KshortPionHCALLinkGivenPFVsP_[charge] =
+        fileService->make<TProfile>(
+            (prefix + "HCALLinkGivenPFVsP").c_str(),
+            ";track p [GeV];linked HCAL cluster given PF match",
+            static_cast<int>(v0PBins.size()) - 1,
+            v0PBins.data());
+  }
+
+  const char* pionEtaRegions[] = {"Barrel", "Forward"};
+
+  for (int charge = 0; charge < 2; ++charge) {
+    std::string const etaName =
+        std::string("v0CommonKshortPion") +
+        pionCharges[charge] + "Eta";
+
+    v0CommonKshortPionChargeEta_[charge] =
+        fileService->make<TH1D>(
+            etaName.c_str(),
+            ";track #eta;Tracks",
+            60, -3.0, 3.0);
+
+    for (int region = 0; region < 2; ++region) {
+      for (int response = 0; response < 3; ++response) {
+        std::string const name =
+            std::string("v0CommonKshortPion") +
+            pionCharges[charge] +
+            pionEtaRegions[region] +
+            responseNames[response] +
+            "ResponseVsP";
+
+        v0CommonKshortPionChargeEtaRegionResponseVsP_
+            [charge][region][response] =
+                fileService->make<TProfile>(
+                    name.c_str(),
+                    ";track p [GeV];mean ECAL+HCAL E/p",
+                    static_cast<int>(v0PBins.size()) - 1,
+                    v0PBins.data());
+      }
+    }
+  }
+
+  const char* v0CommonRawNames[] = {
+      "v0CommonLambdaProtonRawResponseVsP",
+      "v0CommonAntiLambdaAntiprotonRawResponseVsP",
+      "v0CommonLambdaPionRawResponseVsP",
+      "v0CommonKshortPionRawResponseVsP"};
+
+  const char* v0CommonPFHCNames[] = {
+      "v0CommonLambdaProtonPFHCResponseVsP",
+      "v0CommonAntiLambdaAntiprotonPFHCResponseVsP",
+      "v0CommonLambdaPionPFHCResponseVsP",
+      "v0CommonKshortPionPFHCResponseVsP"};
+
+  const char* v0CommonPFNames[] = {
+      "v0CommonLambdaProtonPFResponseVsP",
+      "v0CommonAntiLambdaAntiprotonPFResponseVsP",
+      "v0CommonLambdaPionPFResponseVsP",
+      "v0CommonKshortPionPFResponseVsP"};
+
+  for (int i = 0; i < 4; ++i) {
+    v0InclusiveRawResponseVsP_[i] = fileService->make<TProfile>(
+        v0RawNames[i],
+        ";track p [GeV];mean raw linked ECAL+HCAL E/p",
+        static_cast<int>(v0PBins.size()) - 1,
+        v0PBins.data());
+
+    v0InclusivePFHCResponseVsP_[i] = fileService->make<TProfile>(
+        v0PFHCNames[i],
+        ";track p [GeV];mean PFHC-calibrated linked ECAL+HCAL E/p",
+        static_cast<int>(v0PBins.size()) - 1,
+        v0PBins.data());
+
+    v0InclusivePFResponseVsP_[i] = fileService->make<TProfile>(
+        v0PFNames[i],
+        ";track p [GeV];mean PF candidate ECAL+HCAL E/p",
+        static_cast<int>(v0PBins.size()) - 1,
+        v0PBins.data());
+
+    v0CommonRawResponseVsP_[i] = fileService->make<TProfile>(
+        v0CommonRawNames[i],
+        ";track p [GeV];mean raw ECAL+HCAL E/p",
+        static_cast<int>(v0PBins.size()) - 1,
+        v0PBins.data());
+
+    v0CommonPFHCResponseVsP_[i] = fileService->make<TProfile>(
+        v0CommonPFHCNames[i],
+        ";track p [GeV];mean PFHC ECAL+HCAL E/p",
+        static_cast<int>(v0PBins.size()) - 1,
+        v0PBins.data());
+
+    v0CommonPFResponseVsP_[i] = fileService->make<TProfile>(
+        v0CommonPFNames[i],
+        ";track p [GeV];mean PF candidate ECAL+HCAL E/p",
+        static_cast<int>(v0PBins.size()) - 1,
+        v0PBins.data());
+
+    v0CommonRechitResponseVsP_[i] = fileService->make<TProfile>(
+        (std::string("v0CommonRechitResponseVsP_") + std::to_string(i)).c_str(),
+        ";track p [GeV];mean rechit ECAL+HCAL E/p",
+        static_cast<int>(v0PBins.size()) - 1,
+        v0PBins.data());
+  }
+
+  const char* pionChargesRechit[] = {"Plus", "Minus"};
+  for (int charge = 0; charge < 2; ++charge) {
+    std::string const nameCharge =
+        std::string("v0CommonKshortPion") +
+        pionChargesRechit[charge] + "RechitResponseVsP";
+    v0CommonKshortPionChargeRechitResponseVsP_[charge] =
+        fileService->make<TProfile>(
+            nameCharge.c_str(),
+            ";track p [GeV];mean rechit ECAL+HCAL E/p",
+            static_cast<int>(v0PBins.size()) - 1,
+            v0PBins.data());
+
+    std::string const nameBarrel =
+        std::string("v0CommonKshortPion") +
+        pionChargesRechit[charge] + "BarrelRechitResponseVsP";
+    v0CommonKshortPionChargeBarrelRechitResponseVsP_[charge] =
+        fileService->make<TProfile>(
+            nameBarrel.c_str(),
+            ";track p [GeV];mean rechit ECAL+HCAL E/p (barrel)",
+            static_cast<int>(v0PBins.size()) - 1,
+            v0PBins.data());
   }
 
   const char* v0PositiveProfileNames[] = {
@@ -1620,7 +1880,12 @@ void SPRLowPUDataAnalyzer::beginRun(edm::Run const&, edm::EventSetup const& setu
   pfEnergyCalibration_.setCalibrationFunctions(calibrationFunctions);
 }
 
-void SPRLowPUDataAnalyzer::analyze(edm::Event const& event, edm::EventSetup const&) {
+void SPRLowPUDataAnalyzer::analyze(edm::Event const& event, edm::EventSetup const& iSetup) {
+  auto const& caloGeometry = iSetup.getData(caloGeometryToken_);
+  auto const& magField = iSetup.getData(magFieldToken_);
+  auto const& ecalRecHitsEB = event.get(ecalRecHitsEBToken_);
+  auto const& ecalRecHitsEE = event.get(ecalRecHitsEEToken_);
+  auto const& hbheRecHits = event.get(hbheRecHitsToken_);
   auto const tracksHandle = event.getHandle(tracksToken_);
   auto const& tracks = *tracksHandle;
   auto const& pfBlocks = event.get(pfBlocksToken_);
@@ -1813,6 +2078,29 @@ void SPRLowPUDataAnalyzer::analyze(edm::Event const& event, edm::EventSetup cons
         auto const speciesIt = v0TrackSpecies.find(v0TrackRef);
 
         if (speciesIt != v0TrackSpecies.end()) {
+          unsigned int v0PFMatchCount = 0;
+          reco::PFCandidate const* v0MatchedPF = nullptr;
+
+          for (auto const& candidate : pfCandidates) {
+            if (candidate.trackRef().isNonnull() &&
+                candidate.trackRef() == v0TrackRef) {
+              ++v0PFMatchCount;
+              v0MatchedPF = &candidate;
+            }
+          }
+
+          if (v0PFMatchCount != 1 ||
+              v0MatchedPF == nullptr ||
+              v0MatchedPF->particleId() != reco::PFCandidate::h) {
+            v0MatchedPF = nullptr;
+          }
+
+          fillV0ResponseDiagnostics(
+              v0TrackRef, track, pfBlocks,
+              v0MatchedPF, speciesIt->second,
+              caloGeometry, magField,
+              ecalRecHitsEB, ecalRecHitsEE, hbheRecHits);
+
           v0SpeciesMultiplicity_->Fill(speciesIt->second.size());
 
           int speciesMask = 0;
@@ -1829,6 +2117,77 @@ void SPRLowPUDataAnalyzer::analyze(edm::Event const& event, edm::EventSetup cons
                 candidate.trackRef() == v0TrackRef) {
               ++matchCount;
               matched = &candidate;
+            }
+          }
+
+          // Charge-separated matching for Kshort pion daughters.
+          // Fill before requiring a successful PF match.
+          if (speciesIt->second.count(4) && track.charge() != 0) {
+            int const chargeIndex = track.charge() > 0 ? 0 : 1;
+
+            bool const hasUniqueChargedHadronPF =
+                matchCount == 1 &&
+                matched != nullptr &&
+                matched->particleId() == reco::PFCandidate::h;
+
+            unsigned int blockMatchCount = 0;
+            bool hasLinkedHCAL = false;
+
+            for (auto const& block : pfBlocks) {
+              auto const& elements = block.elements();
+
+              for (unsigned int i = 0; i < elements.size(); ++i) {
+                if (elements[i].type() != reco::PFBlockElement::TRACK ||
+                    elements[i].trackRef() != v0TrackRef)
+                  continue;
+
+                ++blockMatchCount;
+
+                std::multimap<double, unsigned int> links;
+                block.associatedElements(
+                    i, block.linkData(), links,
+                    reco::PFBlockElement::HCAL,
+                    reco::PFBlock::LINKTEST_ALL);
+
+                for (auto const& link : links) {
+                  auto const& cluster =
+                      elements[link.second].clusterRef();
+
+                  if (cluster.isNonnull() && cluster.isAvailable()) {
+                    hasLinkedHCAL = true;
+                    break;
+                  }
+                }
+
+                break;
+              }
+            }
+
+            bool const hasUniquePFBlock = blockMatchCount == 1;
+
+            // A linked HCAL cluster is accepted only for a
+            // uniquely matched PFBlock, as in the response analysis.
+            bool const acceptedHCALLink =
+                hasUniquePFBlock && hasLinkedHCAL;
+
+            v0KshortPionPFMatchMultiplicity_[chargeIndex]->Fill(
+                std::min(matchCount, 2u));
+
+            v0KshortPionPFBlockMatchMultiplicity_[chargeIndex]->Fill(
+                std::min(blockMatchCount, 2u));
+
+            v0KshortPionPFMatchEfficiencyVsP_[chargeIndex]->Fill(
+                track.p(), hasUniqueChargedHadronPF);
+
+            v0KshortPionPFBlockMatchEfficiencyVsP_[chargeIndex]->Fill(
+                track.p(), hasUniquePFBlock);
+
+            v0KshortPionHCALLinkEfficiencyVsP_[chargeIndex]->Fill(
+                track.p(), acceptedHCALLink);
+
+            if (hasUniqueChargedHadronPF) {
+              v0KshortPionHCALLinkGivenPFVsP_[chargeIndex]->Fill(
+                  track.p(), acceptedHCALLink);
             }
           }
 
@@ -2363,7 +2722,8 @@ void SPRLowPUDataAnalyzer::analyze(edm::Event const& event, edm::EventSetup cons
         pfBlocks,
         numberOfGoodVertices,
         muonMatch,
-        pfCandidateMatchMultiplicity == 1 ? matchedPFCandidate : nullptr);
+        pfCandidateMatchMultiplicity == 1 ? matchedPFCandidate : nullptr,
+        v0TrackSpecies.count(trackRef) ? v0TrackSpecies.at(trackRef) : std::set<int>{});
   }
 
   numberOfSelectedTracks_->Fill(numberOfSelectedTracks);
@@ -2437,12 +2797,227 @@ SPRLowPUDataAnalyzer::MuonMatchResult SPRLowPUDataAnalyzer::matchMuon(reco::Trac
   return result;
 }
 
+void SPRLowPUDataAnalyzer::fillV0ResponseDiagnostics(
+    reco::TrackRef const& trackRef,
+    reco::Track const& track,
+    reco::PFBlockCollection const& pfBlocks,
+    reco::PFCandidate const* matchedPFCandidate,
+    std::set<int> const& species,
+    CaloGeometry const& caloGeometry,
+    MagneticField const& magField,
+    EcalRecHitCollection const& ecalRecHitsEB,
+    EcalRecHitCollection const& ecalRecHitsEE,
+    HBHERecHitCollection const& hbheRecHits) {
+
+  if (track.p() < 3.0 || species.empty())
+    return;
+
+  reco::PFBlock const* matchedBlock = nullptr;
+  unsigned int trackElementIndex = 0;
+  unsigned int blockMatches = 0;
+
+  for (auto const& block : pfBlocks) {
+    auto const& elements = block.elements();
+    for (unsigned int i = 0; i < elements.size(); ++i) {
+      if (elements[i].type() == reco::PFBlockElement::TRACK &&
+          elements[i].trackRef() == trackRef) {
+        ++blockMatches;
+        matchedBlock = &block;
+        trackElementIndex = i;
+        break;
+      }
+    }
+  }
+
+  if (blockMatches != 1 || matchedBlock == nullptr)
+    return;
+
+  auto const& elements = matchedBlock->elements();
+
+  auto closestCluster = [&](reco::PFBlockElement::Type type) {
+    reco::PFClusterRef result;
+    std::multimap<double, unsigned int> links;
+
+    matchedBlock->associatedElements(
+        trackElementIndex, matchedBlock->linkData(),
+        links, type, reco::PFBlock::LINKTEST_ALL);
+
+    for (auto const& link : links) {
+      auto const& cluster = elements[link.second].clusterRef();
+      if (cluster.isNonnull() && cluster.isAvailable()) {
+        result = cluster;
+        break;
+      }
+    }
+    return result;
+  };
+
+  auto const ecalCluster =
+      closestCluster(reco::PFBlockElement::ECAL);
+  auto const hcalCluster =
+      closestCluster(reco::PFBlockElement::HCAL);
+
+  double const rawECAL =
+      ecalCluster.isNonnull() ? ecalCluster->energy() : 0.0;
+  double const rawHCAL =
+      hcalCluster.isNonnull() ? hcalCluster->energy() : 0.0;
+
+  double const rawResponse = (rawECAL + rawHCAL) / track.p();
+
+  if (matchedPFCandidate != nullptr) {
+    double const pfResponse =
+        (matchedPFCandidate->ecalEnergy() +
+         matchedPFCandidate->hcalEnergy()) / track.p();
+
+    for (int id : species) {
+      if (id >= 1 && id <= 4) {
+        v0InclusivePFResponseVsP_[id - 1]->Fill(
+            track.p(), pfResponse);
+      }
+    }
+  }
+
+
+  for (int id : species) {
+    if (id >= 1 && id <= 4) {
+      v0InclusiveRawResponseVsP_[id - 1]->Fill(
+          track.p(), rawResponse);
+    }
+  }
+
+  // PF hadron calibration requires a linked HCAL cluster.
+  if (hcalCluster.isNull())
+    return;
+
+  double calibratedECAL = rawECAL;
+  double calibratedHCAL = rawHCAL;
+
+  auto const& position = hcalCluster->positionREP();
+
+  pfEnergyCalibration_.energyEmHad(
+      track.p(),
+      calibratedECAL,
+      calibratedHCAL,
+      position.Eta(),
+      position.Phi());
+
+  double const pfhcResponse =
+      (calibratedECAL + calibratedHCAL) / track.p();
+
+  if (matchedPFCandidate != nullptr) {
+    double const pfResponse =
+        (matchedPFCandidate->ecalEnergy() +
+         matchedPFCandidate->hcalEnergy()) / track.p();
+
+    for (int id : species) {
+      if (id >= 1 && id <= 4) {
+        v0CommonRawResponseVsP_[id - 1]->Fill(
+            track.p(), rawResponse);
+        v0CommonPFHCResponseVsP_[id - 1]->Fill(
+            track.p(), pfhcResponse);
+        v0CommonPFResponseVsP_[id - 1]->Fill(
+            track.p(), pfResponse);
+
+        if (id == 4 && track.charge() != 0) {
+          int const chargeIndex = track.charge() > 0 ? 0 : 1;
+
+          v0CommonKshortPionChargeResponseVsP_[chargeIndex][0]->Fill(
+              track.p(), rawResponse);
+          v0CommonKshortPionChargeResponseVsP_[chargeIndex][1]->Fill(
+              track.p(), pfhcResponse);
+          v0CommonKshortPionChargeResponseVsP_[chargeIndex][2]->Fill(
+              track.p(), pfResponse);
+
+          v0CommonKshortPionChargeEta_[chargeIndex]->Fill(
+              track.eta());
+
+          int const etaRegion =
+              std::abs(track.eta()) < 1.3 ? 0 : 1;
+
+          v0CommonKshortPionChargeEtaRegionResponseVsP_
+              [chargeIndex][etaRegion][0]->Fill(
+                  track.p(), rawResponse);
+
+          v0CommonKshortPionChargeEtaRegionResponseVsP_
+              [chargeIndex][etaRegion][1]->Fill(
+                  track.p(), pfhcResponse);
+
+          v0CommonKshortPionChargeEtaRegionResponseVsP_
+              [chargeIndex][etaRegion][2]->Fill(
+                  track.p(), pfResponse);
+        }
+      }
+    }
+  }
+
+
+  // Rechit-based response: sum rechit energies from PFBlock-linked clusters
+  // Uses same clusters as rawResponse but reads rechits directly
+  double rechitECAL = 0.0;
+  double rechitHCAL = 0.0;
+  bool hasRechitMatch = false;
+
+  if (ecalCluster.isNonnull()) {
+    for (const auto& hf : ecalCluster->hitsAndFractions()) {
+      auto itEB = ecalRecHitsEB.find(hf.first);
+      if (itEB != ecalRecHitsEB.end()) {
+        rechitECAL += itEB->energy() * hf.second;
+      }
+      auto itEE = ecalRecHitsEE.find(hf.first);
+      if (itEE != ecalRecHitsEE.end()) {
+        rechitECAL += itEE->energy() * hf.second;
+      }
+    }
+  }
+
+  if (hcalCluster.isNonnull()) {
+    for (const auto& hf : hcalCluster->hitsAndFractions()) {
+      for (const auto& rechit : hbheRecHits) {
+        if (rechit.detid() == hf.first) {
+          rechitHCAL += rechit.energy() * hf.second;
+          hasRechitMatch = true;
+          break;
+        }
+      }
+    }
+  }
+
+  if (hasRechitMatch) {
+    double const rechitResponse = (rechitECAL + rechitHCAL) / track.p();
+
+    for (int id : species) {
+      if (id >= 1 && id <= 4) {
+        v0CommonRechitResponseVsP_[id - 1]->Fill(track.p(), rechitResponse);
+
+        if (id == 4 && track.charge() != 0) {
+          int const chargeIndex = track.charge() > 0 ? 0 : 1;
+          v0CommonKshortPionChargeRechitResponseVsP_[chargeIndex]->Fill(
+              track.p(), rechitResponse);
+
+          if (std::abs(track.eta()) < 1.3) {
+            v0CommonKshortPionChargeBarrelRechitResponseVsP_[chargeIndex]->Fill(
+                track.p(), rechitResponse);
+          }
+        }
+      }
+    }
+  }
+
+  for (int id : species) {
+    if (id >= 1 && id <= 4) {
+      v0InclusivePFHCResponseVsP_[id - 1]->Fill(
+          track.p(), pfhcResponse);
+    }
+  }
+}
+
 void SPRLowPUDataAnalyzer::fillPFLinkingDiagnostics(reco::TrackRef const& trackRef,
                                                     reco::Track const& track,
                                                     reco::PFBlockCollection const& pfBlocks,
                                                     unsigned int numberOfGoodVertices,
                                                     MuonMatchResult const& muonMatch,
-                                                    reco::PFCandidate const* matchedPFCandidate) {
+                                                    reco::PFCandidate const* matchedPFCandidate,
+                                                    std::set<int> const& v0Species) {
   struct PFBlockMatch {
     reco::PFBlock const* block;
     unsigned int trackElementIndex;
@@ -2653,6 +3228,15 @@ void SPRLowPUDataAnalyzer::fillPFLinkingDiagnostics(reco::TrackRef const& trackR
     double const linkedECALResponse = linkedECALEnergy / track.p();
     double const linkedHCALResponse = linkedHCALEnergy / track.p();
     double const linkedECALPlusHCALResponse = linkedECALPlusHCALEnergy / track.p();
+    if (doV0Tagging_ && track.p() >= 3.0) {
+      for (int species : v0Species) {
+        if (species >= 1 && species <= 4) {
+          v0InclusiveRawResponseVsP_[species - 1]->Fill(
+              track.p(), linkedECALPlusHCALResponse);
+        }
+      }
+    }
+
     double const linkedECALPlusHCALPlusHOResponse = (linkedECALPlusHCALEnergy + linkedHOEnergy) / track.p();
 
     linkedECALEnergy_->Fill(linkedECALEnergy);
@@ -2754,6 +3338,15 @@ void SPRLowPUDataAnalyzer::fillPFLinkingDiagnostics(reco::TrackRef const& trackR
       double const pfHadronCalibratedLinkedHCALResponse = pfHadronCalibratedLinkedHCALEnergy / track.p();
       double const pfHadronCalibratedLinkedECALPlusHCALResponse =
           pfHadronCalibratedLinkedECALPlusHCALEnergy / track.p();
+      if (doV0Tagging_ && track.p() >= 3.0) {
+        for (int species : v0Species) {
+          if (species >= 1 && species <= 4) {
+            v0InclusivePFHCResponseVsP_[species - 1]->Fill(
+                track.p(), pfHadronCalibratedLinkedECALPlusHCALResponse);
+          }
+        }
+      }
+
 
       pfHadronCalibratedLinkedECALEnergy_->Fill(pfHadronCalibratedLinkedECALEnergy);
       pfHadronCalibratedLinkedHCALEnergy_->Fill(pfHadronCalibratedLinkedHCALEnergy);
